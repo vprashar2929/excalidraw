@@ -1,5 +1,15 @@
 @import "../packages/excalidraw/css/variables.module.scss";
 
+.excalidraw-app {
+  display: flex;
+  flex-direction: column;
+
+  .excalidraw {
+    flex: 1;
+    min-height: 0;
+  }
+}
+
 .excalidraw {
   --color-primary-contrast-offset: #625ee0; // to offset Chubb illusion
 

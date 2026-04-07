@@ -64,6 +64,7 @@ import {
 import type { RemoteExcalidrawElement } from "@excalidraw/excalidraw/data/reconcile";
 import type { RestoredDataState } from "@excalidraw/excalidraw/data/restore";
 import type {
+  ExcalidrawElement,
   FileId,
   NonDeletedExcalidrawElement,
   OrderedExcalidrawElement,
@@ -117,10 +118,7 @@ import {
 
 import { updateStaleImageStatuses } from "./data/FileManager";
 import { FileStatusStore } from "./data/fileStatusStore";
-import {
-  importFromLocalStorage,
-  importUsernameFromLocalStorage,
-} from "./data/localStorage";
+import { importFromLocalStorage } from "./data/localStorage";
 
 import { loadFilesFromFirebase } from "./data/firebase";
 import {
@@ -148,6 +146,9 @@ import "./index.scss";
 
 import { ExcalidrawPlusPromoBanner } from "./components/ExcalidrawPlusPromoBanner";
 import { AppSidebar } from "./components/AppSidebar";
+import { useSceneManager } from "./scenes/useSceneManager";
+import { SceneTabBar } from "./scenes/SceneTabBar";
+import { initializeSceneStore, loadSceneData } from "./scenes/SceneStore";
 
 import type { CollabAPI } from "./collab/Collab";
 
@@ -217,6 +218,10 @@ const shareableLinkConfirmDialog = {
 const initializeScene = async (opts: {
   collabAPI: CollabAPI | null;
   excalidrawAPI: ExcalidrawImperativeAPI;
+  currentSceneData?: {
+    elements: ExcalidrawElement[] | null;
+    appState: Partial<AppState> | null;
+  } | null;
 }): Promise<
   { scene: ExcalidrawInitialDataState | null } & (
     | { isExternalScene: true; id: string; key: string }
@@ -230,7 +235,13 @@ const initializeScene = async (opts: {
   );
   const externalUrlMatch = window.location.hash.match(/^#url=(.*)$/);
 
-  const localDataState = importFromLocalStorage();
+  // Use current scene data from SceneStore if provided, fall back to localStorage
+  const localDataState = opts.currentSceneData
+    ? {
+        elements: opts.currentSceneData.elements ?? [],
+        appState: opts.currentSceneData.appState,
+      }
+    : importFromLocalStorage();
 
   let scene: Omit<
     RestoredDataState,
@@ -397,6 +408,8 @@ const ExcalidrawWrapper = () => {
 
   const debugCanvasRef = useRef<HTMLCanvasElement>(null);
 
+  const sceneManager = useSceneManager(excalidrawAPI);
+
   useEffect(() => {
     trackEvent("load", "frame", getFrame());
     // Delayed so that the app has a time to load the latest SW
@@ -562,10 +575,57 @@ const ExcalidrawWrapper = () => {
       return;
     }
 
-    initializeScene({ collabAPI, excalidrawAPI }).then(async (data) => {
-      loadImages(data, /* isInitialLoad */ true);
-      initialStatePromiseRef.current.promise.resolve(data.scene);
-    });
+    // Initialize scene store, then delegate to initializeScene for URL/collab
+    // handling, falling back to scene store data for local scenes.
+    const init = async () => {
+      const { meta, activeId } = await initializeSceneStore();
+      sceneManager.setScenes(meta);
+      sceneManager.setActiveSceneIdState(activeId);
+
+      const searchParams = new URLSearchParams(window.location.search);
+      const hasUrlScene =
+        searchParams.get("id") ||
+        window.location.hash.match(
+          /^#json=([a-zA-Z0-9_-]+),([a-zA-Z0-9_-]+)$/,
+        ) ||
+        window.location.hash.match(/^#url=(.*)$/) ||
+        getCollaborationLinkData(window.location.href);
+
+      // Load current scene data from SceneStore
+      const sceneData = await loadSceneData(activeId);
+
+      if (hasUrlScene) {
+        // URL/collab scenes: use existing initializeScene flow,
+        // passing current scene data so it doesn't read stale localStorage
+        const data = await initializeScene({
+          collabAPI,
+          excalidrawAPI,
+          currentSceneData: sceneData,
+        });
+        loadImages(data, /* isInitialLoad */ true);
+        initialStatePromiseRef.current.promise.resolve(data.scene);
+      } else {
+        const scene: ExcalidrawInitialDataState = {
+          elements: sceneData?.elements
+            ? restoreElements(sceneData.elements, null, {
+                repairBindings: true,
+                deleteInvisibleElements: true,
+              })
+            : [],
+          appState: sceneData?.appState
+            ? restoreAppState(sceneData.appState, null)
+            : restoreAppState(null, null),
+        };
+
+        loadImages(
+          { scene, isExternalScene: false },
+          /* isInitialLoad */ true,
+        );
+        initialStatePromiseRef.current.promise.resolve(scene);
+      }
+    };
+
+    init();
 
     const onHashChange = async (event: HashChangeEvent) => {
       event.preventDefault();
@@ -579,7 +639,14 @@ const ExcalidrawWrapper = () => {
         }
         excalidrawAPI.updateScene({ appState: { isLoading: true } });
 
-        initializeScene({ collabAPI, excalidrawAPI }).then((data) => {
+        initializeScene({
+          collabAPI,
+          excalidrawAPI,
+          currentSceneData: {
+            elements: excalidrawAPI.getSceneElements() as ExcalidrawElement[],
+            appState: excalidrawAPI.getAppState(),
+          },
+        }).then((data) => {
           loadImages(data);
           if (data.scene) {
             excalidrawAPI.updateScene({
@@ -602,24 +669,9 @@ const ExcalidrawWrapper = () => {
         !document.hidden &&
         ((collabAPI && !collabAPI.isCollaborating()) || isCollabDisabled)
       ) {
-        // don't sync if local state is newer or identical to browser state
-        if (isBrowserStorageStateNewer(STORAGE_KEYS.VERSION_DATA_STATE)) {
-          const localDataState = importFromLocalStorage();
-          const username = importUsernameFromLocalStorage();
-          setLangCode(getPreferredLanguage());
-          excalidrawAPI.updateScene({
-            ...localDataState,
-            captureUpdate: CaptureUpdateAction.NEVER,
-          });
-          LibraryIndexedDBAdapter.load().then((data) => {
-            if (data) {
-              excalidrawAPI.updateLibrary({
-                libraryItems: data.libraryItems,
-              });
-            }
-          });
-          collabAPI?.setUsername(username || "");
-        }
+        // NOTE: cross-tab scene data sync is not supported in multi-scene mode
+        // (scene data is stored in IndexedDB, which doesn't fire storage events).
+        // Only file sync is preserved below.
 
         if (isBrowserStorageStateNewer(STORAGE_KEYS.VERSION_FILES)) {
           const elements = excalidrawAPI.getSceneElementsIncludingDeleted();
@@ -654,11 +706,13 @@ const ExcalidrawWrapper = () => {
     }, SYNC_BROWSER_TABS_TIMEOUT);
 
     const onUnload = () => {
+      sceneManager.flushSave();
       LocalData.flushSave();
     };
 
     const visibilityChange = (event: FocusEvent | Event) => {
       if (event.type === EVENT.BLUR || document.hidden) {
+        sceneManager.flushSave();
         LocalData.flushSave();
       }
       if (
@@ -685,10 +739,12 @@ const ExcalidrawWrapper = () => {
         false,
       );
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isCollabDisabled, collabAPI, excalidrawAPI, setLangCode, loadImages]);
 
   useEffect(() => {
     const unloadHandler = (event: BeforeUnloadEvent) => {
+      sceneManager.flushSave();
       LocalData.flushSave();
 
       if (
@@ -721,37 +777,34 @@ const ExcalidrawWrapper = () => {
       collabAPI.syncElements(elements);
     }
 
-    // this check is redundant, but since this is a hot path, it's best
-    // not to evaludate the nested expression every time
-    if (!LocalData.isSavePaused()) {
-      LocalData.save(elements, appState, files, () => {
-        if (excalidrawAPI) {
-          let didChange = false;
+    // Save through scene manager (scene-aware, debounced)
+    sceneManager.saveCurrentScene(elements, appState, files, () => {
+      if (excalidrawAPI) {
+        let didChange = false;
 
-          const elements = excalidrawAPI
-            .getSceneElementsIncludingDeleted()
-            .map((element) => {
-              if (
-                LocalData.fileStorage.shouldUpdateImageElementStatus(element)
-              ) {
-                const newElement = newElementWith(element, { status: "saved" });
-                if (newElement !== element) {
-                  didChange = true;
-                }
-                return newElement;
+        const elements = excalidrawAPI
+          .getSceneElementsIncludingDeleted()
+          .map((element) => {
+            if (
+              LocalData.fileStorage.shouldUpdateImageElementStatus(element)
+            ) {
+              const newElement = newElementWith(element, { status: "saved" });
+              if (newElement !== element) {
+                didChange = true;
               }
-              return element;
-            });
+              return newElement;
+            }
+            return element;
+          });
 
-          if (didChange) {
-            excalidrawAPI.updateScene({
-              elements,
-              captureUpdate: CaptureUpdateAction.NEVER,
-            });
-          }
+        if (didChange) {
+          excalidrawAPI.updateScene({
+            elements,
+            captureUpdate: CaptureUpdateAction.NEVER,
+          });
         }
-      });
-    }
+      }
+    });
 
     // Render the debug scene if the debug canvas is available
     if (debugCanvasRef.current && excalidrawAPI) {
@@ -953,6 +1006,15 @@ const ExcalidrawWrapper = () => {
         "is-collaborating": isCollaborating,
       })}
     >
+      <SceneTabBar
+        scenes={sceneManager.scenes}
+        activeSceneId={sceneManager.activeSceneId}
+        theme={editorTheme}
+        onSwitch={sceneManager.switchScene}
+        onCreate={sceneManager.createScene}
+        onRename={sceneManager.renameScene}
+        onDelete={sceneManager.deleteScene}
+      />
       <Excalidraw
         viewportStatusFrame={viewportStatusFrame}
         userToFollow={userToFollow}

@@ -10,6 +10,7 @@ import type { AppState, BinaryFileData } from "@excalidraw/excalidraw/types";
 
 import { STORAGE_KEYS } from "./app_constants";
 import { LocalData } from "./data/LocalData";
+import { initializeSceneStore, loadSceneData } from "./scenes/SceneStore";
 
 const EVENT_REQUEST_SCENE = "REQUEST_SCENE";
 
@@ -175,13 +176,17 @@ export const ExcalidrawPlusIframeExport = () => {
             throw new ExcalidrawError("Failed to verify JWT");
           }
 
+          // Load active scene from SceneStore (IDB) instead of localStorage
+          const { activeId } = await initializeSceneStore();
+          const activeScene = await loadSceneData(activeId);
+
           const parsedSceneData: MESSAGE_SCENE_DATA = await parseSceneData({
-            rawAppStateString: localStorage.getItem(
-              STORAGE_KEYS.LOCAL_STORAGE_APP_STATE,
-            ),
-            rawElementsString: localStorage.getItem(
-              STORAGE_KEYS.LOCAL_STORAGE_ELEMENTS,
-            ),
+            rawAppStateString: activeScene?.appState
+              ? JSON.stringify(activeScene.appState)
+              : null,
+            rawElementsString: activeScene?.elements
+              ? JSON.stringify(activeScene.elements)
+              : null,
           });
 
           event.source!.postMessage(parsedSceneData, {

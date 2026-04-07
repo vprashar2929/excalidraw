@@ -27,6 +27,7 @@ import {
 } from "idb-keyval";
 
 import { getNonDeletedElements } from "@excalidraw/element";
+import { getAllReferencedFileIds } from "../scenes/SceneStore";
 
 import type { LibraryPersistedData } from "@excalidraw/excalidraw/data/library";
 import type { ImportedDataState } from "@excalidraw/excalidraw/data/types";
@@ -52,16 +53,21 @@ export const localStorageQuotaExceededAtom = atom(false);
 
 class LocalFileManager extends FileManager {
   clearObsoleteFiles = async (opts: { currentFileIds: FileId[] }) => {
+    // Collect file IDs referenced across ALL scenes for safe cleanup
+    const allReferencedIds = await getAllReferencedFileIds();
+    // Also include the current scene's file IDs (may not be persisted yet)
+    for (const id of opts.currentFileIds) {
+      allReferencedIds.add(id);
+    }
+
     await entries(filesStore).then((entries) => {
       for (const [id, imageData] of entries as [FileId, BinaryFileData][]) {
-        // if image is unused (not on canvas) & is older than 1 day, delete it
-        // from storage. We check `lastRetrieved` we care about the last time
-        // the image was used (loaded on canvas), not when it was initially
-        // created.
+        // if image is unused (not in any scene) & is older than 1 day,
+        // delete it from storage.
         if (
           (!imageData.lastRetrieved ||
             Date.now() - imageData.lastRetrieved > 24 * 3600 * 1000) &&
-          !opts.currentFileIds.includes(id as FileId)
+          !allReferencedIds.has(id as string)
         ) {
           del(id, filesStore);
         }

@@ -50,6 +50,8 @@ export const STORAGE_KEYS = {
 
   // do not use apart from migrations
   __LEGACY_LOCAL_STORAGE_LIBRARY: "excalidraw-library",
+
+  MULTI_SCENE_MIGRATED: "excalidraw-multiscene-migrated",
 } as const;
 
 export const COOKIES = {
