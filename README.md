@@ -94,6 +94,33 @@ yarn add react react-dom @excalidraw/excalidraw
 
 Check out our [documentation](https://docs.excalidraw.com/docs/@excalidraw/excalidraw/installation) for more details!
 
+### Run this branch with Docker Compose and Codex
+
+Build the checked-out branch and start its editor together with the optional [Excalidraw MCP canvas](https://github.com/yctimlin/mcp_excalidraw):
+
+```bash
+docker compose up -d --build excalidraw mcp-canvas
+```
+
+The multi-scene editor is at `http://localhost:3000`. The separate MCP canvas is at `http://localhost:3002`; its port is bound to this machine's loopback interface. To start only the MCP canvas, run `docker compose up -d mcp-canvas`.
+
+Register the MCP server with Codex CLI on the host (Node.js 20 or newer):
+
+```bash
+codex mcp add excalidraw \
+  --env EXPRESS_SERVER_URL=http://127.0.0.1:3002 \
+  --env ENABLE_CANVAS_SYNC=true \
+  --env EXCALIDRAW_NO_AUTOSTART=1 \
+  -- npx -y mcp-excalidraw-server
+
+codex mcp list
+curl --fail http://127.0.0.1:3002/health
+```
+
+Start a new Codex session in the directory where you want to save diagrams. Use `/mcp` in Codex CLI to inspect the connection, then ask it to draw a diagram with the Excalidraw MCP and export it as `architecture.excalidraw` in that directory. Create a new scene tab in the multi-scene editor and use **Open** or drag the exported file onto the canvas to load it into that tab.
+
+The MCP canvas and multi-scene editor do not synchronize with each other. Export diagrams you want to keep: the MCP canvas uses in-memory storage by default. Your scene tabs remain in the editor's browser storage, so keep using the same hostname and port to access them. After changing branches or source code, rebuild the editor with `docker compose up -d --build excalidraw`.
+
 ## Contributing
 
 - Missing something or found a bug? [Report here](https://github.com/excalidraw/excalidraw/issues).
