@@ -1,5 +1,7 @@
 import { useCallback, useRef } from "react";
 import { CaptureUpdateAction } from "@excalidraw/excalidraw";
+import { clearAppStateForLocalStorage } from "@excalidraw/excalidraw/appState";
+import { restoreAppState } from "@excalidraw/excalidraw/data/restore";
 import { debounce } from "@excalidraw/common";
 
 import { appJotaiStore, useAtom } from "excalidraw-app/app-jotai";
@@ -139,10 +141,19 @@ export const useSceneManager = (
         setActiveSceneIdState(targetId);
         await setActiveSceneId(targetId);
 
-        // Apply to editor
+        // Migrate stored preferences while preserving runtime editor state.
         excalidrawAPI.updateScene({
           elements: data?.elements ?? [],
-          ...(data?.appState ? { appState: data.appState as AppState } : {}),
+          ...(data?.appState
+            ? {
+                appState: {
+                  ...excalidrawAPI.getAppState(),
+                  ...clearAppStateForLocalStorage(
+                    restoreAppState(data.appState, null),
+                  ),
+                },
+              }
+            : {}),
           captureUpdate: CaptureUpdateAction.NEVER,
         });
         excalidrawAPI.history.clear();
