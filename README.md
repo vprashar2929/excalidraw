@@ -121,6 +121,36 @@ Start a new Codex session in the directory where you want to save diagrams. Use 
 
 The MCP canvas and multi-scene editor do not synchronize with each other. Export diagrams you want to keep: the MCP canvas uses in-memory storage by default. Your scene tabs remain in the editor's browser storage, so keep using the same hostname and port to access them. After changing branches or source code, rebuild the editor with `docker compose up -d --build excalidraw`.
 
+#### Connect Codex from another machine over Tailscale
+
+The `mcp-gateway` service wraps the upstream stdio MCP server with [Supergateway](https://github.com/supercorp-ai/supergateway) and exposes a Streamable HTTP endpoint at port `3003`, path `/mcp`. It connects to the existing `mcp-canvas` service. All connected agents share that canvas.
+
+The gateway binds to loopback by default. For a host reached through a Tailscale subnet router, add its LAN address to the repository's local `.env` file (this file is ignored by Git):
+
+```dotenv
+MCP_BIND_ADDRESS=192.168.0.110
+```
+
+Use your own host address if different. If Tailscale runs directly on the Docker host, use its Tailscale IPv4 address instead. Start the gateway:
+
+```bash
+docker compose up -d --build mcp-gateway
+```
+
+On the other machine, connect to Tailscale and verify that it can reach the subnet router's advertised LAN route. Then register the HTTP endpoint with [Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli):
+
+```bash
+curl --fail http://192.168.0.110:3003/healthz
+codex mcp add excalidraw --url http://192.168.0.110:3003/mcp
+codex mcp list
+```
+
+Start a new Codex session and ask it to draw using the Excalidraw MCP tools. Remote clients need no Node.js installation. Port `3002` remains the host-local canvas UI/API; use port `3003/mcp` for remote MCP connections.
+
+With a [Tailscale subnet router](https://tailscale.com/docs/features/subnet-routers), the advertised route must cover the Docker host's address, and the tailnet access policy must allow TCP port `3003`. Linux clients may need `sudo tailscale set --accept-routes=true`. Binding to a LAN address also permits LAN clients: this gateway relies on your network access controls and has no separate login. Keep this port on your trusted LAN/tailnet.
+
+For a file on the **remote agent's machine**, ask Codex to call `export_scene` **without `filePath`**, then save the returned JSON locally as `architecture.excalidraw`. A `filePath` supplied to a remote MCP tool refers to the gateway container's filesystem. Import the saved file into a new tab in the multi-scene editor as described above.
+
 ## Contributing
 
 - Missing something or found a bug? [Report here](https://github.com/excalidraw/excalidraw/issues).
